@@ -30,6 +30,7 @@
 # Go build binaries
 xray
 xray_softfloat
+/xray-linux-amd64
 mockgen
 vprotogen
 !infra/vprotogen/

@@ -2,8 +2,8 @@
 #
 # release.sh — build and publish a Xray-core release to GitHub.
 #
-# It mirrors the canonical upstream workflow (.github/workflows/release.yml):
-#   * cross-compiles the same architecture matrix,
+# It follows the upstream workflow (.github/workflows/release.yml):
+#   * cross-compiles the configured architecture matrix,
 #   * uses the same ldflags / build-id injection,
 #   * packages Xray-<friendly-name>.zip archives with geo data, README & LICENSE,
 #   * emits md5/sha1/sha256/sha512 .dgst checksums,
@@ -16,19 +16,20 @@
 #   scripts/release.sh [vX.Y.Z] [options]
 #
 # Options:
-#   -v, --version <ver>   Release version (default: derived from common/version/version.go).
+#   -v, --version <ver>   Version matching common/version/version.go, optionally with a suffix.
 #       --targets <list>  Space/comma list of goos/goarch[/goarm] to build a
 #                         subset, e.g. "linux/amd64,darwin/arm64". Default: full.
 #       --draft           Create the GitHub release as a draft.
 #       --prerelease      Mark the GitHub release as a pre-release.
 #       --fetch-geo       Download geoip.dat/geosite.dat if missing.
-#       --no-tag          Do not create/push a git tag.
-#       --no-publish      Build & package only; skip GitHub release/upload.
+#       --no-tag          Use an existing remote tag at HEAD.
+#       --no-publish      Build & package only; skip tagging and publication.
 #       --clean           Remove the dist/ directory before building.
 #       --allow-dirty     Permit building from a dirty working tree.
 #   -h, --help            Show this help.
 #
 set -euo pipefail
+
 
 # ---------------------------------------------------------------------------
 # Paths & logging
@@ -61,7 +62,7 @@ DO_PUBLISH="true"
 DO_CLEAN="false"
 ALLOW_DIRTY="false"
 
-usage() { sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -/ { /^#/p; }' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -93,15 +94,14 @@ done
 ENV_FILE="${ROOT_DIR}/.env"
 if [[ -f "${ENV_FILE}" ]]; then
   log "Loading ${ENV_FILE}"
-  set -a
   # shellcheck disable=SC1090
   source "${ENV_FILE}"
-  set +a
 else
   warn ".env not found at ${ENV_FILE} (copy .env.example -> .env)"
 fi
 
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+export -n GITHUB_TOKEN
 
 # Derive owner/repo from .env or the git 'origin' remote.
 GITHUB_OWNER="${GITHUB_OWNER:-}"
@@ -130,10 +130,12 @@ version_from_source() {
   printf 'v%s.%s.%s' "$x" "$y" "$z"
 }
 
-if [[ -z "${VERSION}" ]]; then
-  VERSION="$(version_from_source)"
-fi
+SOURCE_VERSION="$(version_from_source)"
+VERSION="${VERSION:-${SOURCE_VERSION}}"
 [[ "${VERSION}" == v* ]] || VERSION="v${VERSION}"
+[[ "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || die "invalid version: ${VERSION}"
+[[ "${VERSION%%-*}" == "${SOURCE_VERSION}" ]] || die "tag version differs from common/version/version.go"
+git check-ref-format "refs/tags/${VERSION}" || die "invalid tag: ${VERSION}"
 TAG="${VERSION}"
 log "Release version: ${VERSION}"
 
@@ -145,7 +147,18 @@ if [[ "${ALLOW_DIRTY}" != "true" ]]; then
     die "working tree is dirty; commit/stash first or pass --allow-dirty"
   fi
 fi
-COMMIT="$(git -C "${ROOT_DIR}" describe --always --dirty)"
+HEAD_SHA="$(git -C "${ROOT_DIR}" rev-parse HEAD)"
+COMMIT="${HEAD_SHA:0:12}"
+if ! git -C "${ROOT_DIR}" diff --quiet HEAD --; then
+  COMMIT+="-dirty"
+fi
+if [[ "${DO_PUBLISH}" == true ]]; then
+  [[ -n "${GITHUB_TOKEN}" ]] || die "GITHUB_TOKEN is empty (set it in .env)"
+  [[ -n "${GITHUB_OWNER}" && -n "${GITHUB_REPO}" ]] || die "cannot determine GitHub owner/repo"
+  if existing_tag="$(git -C "${ROOT_DIR}" rev-parse --verify -q "refs/tags/${TAG}^{commit}")"; then
+    [[ "${existing_tag}" == "${HEAD_SHA}" ]] || die "${TAG} points to a different commit"
+  fi
+fi
 LDFLAGS_VERSION="-X github.com/xtls/xray-core/core.build=${COMMIT}"
 log "Build metadata: core.build=${COMMIT}"
 
@@ -233,7 +246,8 @@ target_selected() {
   [[ -z "${TARGETS_FILTER}" ]] && return 0
   local key="${goos}/${goarch}"; [[ -n "${goarm}" ]] && key+="/${goarm}"
   local item
-  for item in ${TARGETS_FILTER//,/ }; do
+  for item in "${TARGET_LIST[@]}"; do
+    [[ -n "$item" ]] || continue
     [[ "${item}" == "${goos}/${goarch}" || "${item}" == "${key}" ]] && return 0
   done
   return 1
@@ -252,7 +266,8 @@ prepare_geo() {
     if [[ "${FETCH_GEO}" == "true" ]]; then
       url="GEOIP_URL"; [[ "$f" == geosite ]] && url="GEOSITE_URL"
       log "Downloading ${f}.dat from ${!url}"
-      curl -fsSL "${!url}" -o "${RESOURCES_DIR}/${f}.dat" || die "failed to download ${f}.dat"
+      curl -fsSL --retry 3 "${!url}" -o "${RESOURCES_DIR}/${f}.dat.part" || die "failed to download ${f}.dat"
+      mv "${RESOURCES_DIR}/${f}.dat.part" "${RESOURCES_DIR}/${f}.dat"
     fi
   done
   if [[ -s "${RESOURCES_DIR}/geoip.dat" && -s "${RESOURCES_DIR}/geosite.dat" ]]; then
@@ -305,7 +320,7 @@ build_one() {
       -trimpath -buildvcs=false \
       -gcflags="${gcflags}" \
       -ldflags="${LDFLAGS_VERSION} -s -w -buildid=" \
-      -v ./main )
+      ./main )
 
   # MIPS/MIPSLE: also ship a soft-float binary, like upstream.
   if [[ "${goarch}" == "mips" || "${goarch}" == "mipsle" ]]; then
@@ -314,7 +329,7 @@ build_one() {
         -trimpath -buildvcs=false \
         -gcflags="${gcflags}" \
         -ldflags="${LDFLAGS_VERSION} -s -w -buildid=" \
-        -v ./main )
+        ./main )
   fi
 
   # Bundled assets.
@@ -334,11 +349,13 @@ build_one() {
   local zip="${DIST_DIR}/Xray-${friendly}.zip"
   rm -f "${zip}" "${zip}.dgst"
   ( cd "${stage}" && touch -mt "$(date +%Y01010000)" ./* 2>/dev/null || true
-    zip -9qr "${zip}" . )
+    zip -6qr "${zip}" . )
   local m
   for m in md5 sha1 sha256 sha512; do
     openssl dgst -"${m}" "${zip}" | sed 's/([^)]*)//g' >> "${zip}.dgst"
   done
+  rm -rf "${stage}"
+  ARTIFACTS+=("${zip}" "${zip}.dgst")
   ok "Packaged $(basename "${zip}")"
   printf '%s\n' "${friendly}" >> "${DIST_DIR}/.built"
 }
@@ -356,16 +373,28 @@ gh_api() {  # method path [json-body]
     -H "Accept: application/vnd.github+json"
     -H "X-GitHub-Api-Version: 2022-11-28")
   [[ -n "${body}" ]] && args+=(-H "Content-Type: application/json" -d "${body}")
-  curl "${args[@]}" "${API}${path}"
+  local response status
+  response="$(curl "${args[@]}" -w '%{http_code}' "${API}${path}")" || return 1
+  status="${response: -3}"
+  if [[ "${status}" == 404 && "${method}" == GET && "${path}" == */releases/tags/* ]]; then
+    printf '{}'
+  elif [[ "${status}" == 2?? ]]; then
+    printf '%s' "${response%???}"
+  else
+    die "GitHub ${method} ${path} returned HTTP ${status}: ${response%???}"
+  fi
 }
 
 json_get() { python3 -c 'import sys,json;d=json.load(sys.stdin);print(d.get(sys.argv[1],"")) if isinstance(d,dict) else print("")' "$1"; }
 
 publish_release() {
-  [[ -n "${GITHUB_TOKEN}" ]] || die "GITHUB_TOKEN is empty (set it in .env)"
-  [[ -n "${GITHUB_OWNER}" && -n "${GITHUB_REPO}" ]] || die "cannot determine GitHub owner/repo (set GITHUB_OWNER/GITHUB_REPO in .env)"
   local repo="/repos/${GITHUB_OWNER}/${GITHUB_REPO}"
   log "Publishing to ${GITHUB_OWNER}/${GITHUB_REPO} @ ${TAG}"
+
+  # GitHub can implicitly create a missing tag from the default branch.
+  local remote_sha
+  remote_sha="$(gh_api GET "${repo}/commits/${TAG}" | json_get sha)"
+  [[ "${remote_sha}" == "${HEAD_SHA}" ]] || die "remote tag ${TAG} does not match the build"
 
   # Find existing release for this tag, else create one.
   local resp release_id
@@ -390,20 +419,19 @@ publish_release() {
   assets_json="$(gh_api GET "${repo}/releases/${release_id}/assets?per_page=100")"
 
   local f name existing
-  for f in "${DIST_DIR}"/*.zip "${DIST_DIR}"/*.zip.dgst; do
-    [[ -e "${f}" ]] || continue
+  for f in "${ARTIFACTS[@]}"; do
     name="$(basename "${f}")"
     existing="$(printf '%s' "${assets_json}" | python3 -c \
       'import sys,json;n=sys.argv[1];print(next((str(a["id"]) for a in json.load(sys.stdin) if a["name"]==n),""))' "${name}")"
     if [[ -n "${existing}" ]]; then
-      gh_api DELETE "${repo}/releases/assets/${existing}" >/dev/null || true
+      gh_api DELETE "${repo}/releases/assets/${existing}" >/dev/null
     fi
     log "Uploading ${name}"
-    curl -sS -X POST \
+    curl -fsS -X POST \
       -H "Authorization: Bearer ${GITHUB_TOKEN}" \
       -H "Accept: application/vnd.github+json" \
       -H "Content-Type: application/octet-stream" \
-      --data-binary @"${f}" \
+      --upload-file "${f}" \
       "${UPLOADS}${repo}/releases/${release_id}/assets?name=${name}" >/dev/null \
       || die "upload failed: ${name}"
   done
@@ -412,14 +440,14 @@ publish_release() {
 
 release_notes() {
   local prev
-  prev="$(git -C "${ROOT_DIR}" describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+  prev="$(git -C "${ROOT_DIR}" describe --tags --match "${VERSION%%.*}.*" --abbrev=0 "${HEAD_SHA}^" 2>/dev/null || true)"
   printf 'Xray-core %s\n\n' "${VERSION}"
   if [[ -n "${prev}" ]]; then
     printf '## Changes since %s\n\n' "${prev}"
-    git -C "${ROOT_DIR}" log --no-merges --pretty='- %s (%h)' "${prev}..${TAG}"
+    git -C "${ROOT_DIR}" log --no-merges --pretty='- %s (%h)' "${prev}..${HEAD_SHA}"
   else
     printf '## Commits\n\n'
-    git -C "${ROOT_DIR}" log --no-merges --pretty='- %s (%h)' -n 30 "${TAG}"
+    git -C "${ROOT_DIR}" log --no-merges --pretty='- %s (%h)' -n 30 "${HEAD_SHA}"
   fi
 }
 
@@ -432,7 +460,7 @@ ensure_tag() {
     ok "Tag ${TAG} already exists"
   else
     log "Creating tag ${TAG}"
-    git -C "${ROOT_DIR}" tag -a "${TAG}" -m "Xray ${VERSION}"
+    git -C "${ROOT_DIR}" tag -a "${TAG}" "${HEAD_SHA}" -m "Xray ${VERSION}"
   fi
   if [[ "${DO_PUBLISH}" == "true" ]]; then
     log "Pushing tag ${TAG} to origin"
@@ -444,14 +472,29 @@ ensure_tag() {
 # Main
 # ---------------------------------------------------------------------------
 main() {
+  local item goos goarch goarm key found
+  IFS=" ," read -r -a TARGET_LIST <<< "${TARGETS_FILTER:-all}"
+  for item in "${TARGET_LIST[@]}"; do
+    [[ -n "${TARGETS_FILTER}" ]] || break
+    [[ -n "$item" ]] || continue
+    found=false
+    while read -r goos goarch goarm; do
+      key="${goos}/${goarch}"
+      if [[ "${item}" == "${key}" || ( -n "${goarm}" && "${item}" == "${key}/${goarm}" ) ]]; then
+        found=true
+        break
+      fi
+    done <<< "${MATRIX}"
+    [[ "${found}" == true ]] || die "unsupported target: ${item}"
+  done
   [[ "${DO_CLEAN}" == "true" ]] && { log "Cleaning ${DIST_DIR}"; rm -rf "${DIST_DIR}"; }
   mkdir -p "${DIST_DIR}"
   rm -f "${DIST_DIR}/.built"
 
+  ARTIFACTS=()
   prepare_geo
-  ensure_tag
 
-  local built=0 line goos goarch goarm
+  local built=0
   while read -r goos goarch goarm; do
     [[ -z "${goos:-}" ]] && continue
     target_selected "${goos}" "${goarch}" "${goarm}" || continue
@@ -464,11 +507,13 @@ main() {
   ok "Built ${built} target(s); artifacts in ${DIST_DIR}"
 
   if [[ "${DO_PUBLISH}" == "true" ]]; then
+    [[ "$(git -C "${ROOT_DIR}" rev-parse HEAD)" == "${HEAD_SHA}" ]] || die "HEAD changed during build"
+    ensure_tag
     publish_release
     ok "Release ${VERSION} published: https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${TAG}"
   else
     log "Skipping publish (--no-publish). Built archives:"
-    ls -1 "${DIST_DIR}"/*.zip
+    printf '%s\n' "${ARTIFACTS[@]}"
   fi
 }
 
