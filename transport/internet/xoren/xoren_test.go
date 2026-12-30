@@ -21,7 +21,7 @@ func TestListenXORENAndDial(t *testing.T) {
 	listen, err := ListenXOREN(context.Background(), net.LocalHostIP, port, &internet.MemoryStreamConfig{
 		ProtocolName:     "xoren",
 		ProtocolSettings: &Config{Key: key},
-	}, func(conn stat.Connection) {
+	}, func(_ context.Context, conn stat.Connection) {
 		go func(c stat.Connection) {
 			defer c.Close()
 			var b [1024]byte
@@ -64,7 +64,7 @@ func TestDialFailsOnKeyMismatch(t *testing.T) {
 	listen, err := ListenXOREN(context.Background(), net.LocalHostIP, port, &internet.MemoryStreamConfig{
 		ProtocolName:     "xoren",
 		ProtocolSettings: &Config{Key: []byte{0xAA}},
-	}, func(conn stat.Connection) {
+	}, func(_ context.Context, conn stat.Connection) {
 		go func(c stat.Connection) {
 			defer c.Close()
 			var b [16]byte

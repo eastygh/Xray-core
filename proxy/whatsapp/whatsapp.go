@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/log"
@@ -16,8 +16,6 @@ import (
 	"github.com/xtls/xray-core/common/peek"
 	"github.com/xtls/xray-core/common/protocol/tls"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
@@ -41,12 +39,10 @@ var (
 	defaultMediaPorts = []uint32{587, 7777}
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		h := &Handler{}
-		h.init(config.(*Config))
-		return h, nil
-	}))
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	h := new(Handler)
+	h.init(config)
+	return h, nil
 }
 
 type Handler struct {
@@ -148,7 +144,7 @@ func (h *Handler) Process(ctx context.Context, network xnet.Network, conn stat.C
 		}
 	}
 
-	link := &transport.Link{
+	link := &buf.Link{
 		Reader: reader,
 		Writer: buf.NewWriter(conn),
 	}

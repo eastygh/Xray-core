@@ -9,23 +9,17 @@ import (
 	"github.com/9seconds/mtg/v2/events"
 	"github.com/9seconds/mtg/v2/ipblocklist"
 	"github.com/9seconds/mtg/v2/mtglib"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
+	"github.com/xtls/xray-core/core/runtime"
 	"github.com/xtls/xray-core/transport/internet/stat"
 )
 
-func init() {
-	common.Must(common.RegisterConfig((*Config)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-		h := new(Handler)
-		err := core.RequireFeatures(ctx, func(d routing.Dispatcher) error {
-			return h.init(config.(*Config), d)
-		})
-		return h, err
-	}))
+func New(ctx context.Context, config *Config) (*Handler, error) {
+	h := new(Handler)
+	return h, h.init(config, runtime.MustFromContext(ctx).Dispatcher)
 }
 
 // Handler implements proxy.Inbound for the MTProto protocol using mtglib.

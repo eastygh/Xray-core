@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet"
@@ -39,7 +38,7 @@ func ListenXOREN(ctx context.Context, address net.Address, port net.Port, stream
 	}
 	streamSettings.SocketSettings.AcceptProxyProtocol = xorenSettings.AcceptProxyProtocol || streamSettings.SocketSettings.AcceptProxyProtocol
 
-	listener, err := internet.ListenSystem(ctx, &net.TCPAddr{
+	listener, err := internet.ListenSystemTCP(ctx, &net.TCPAddr{
 		IP:   address.IP(),
 		Port: int(port),
 	}, streamSettings.SocketSettings)
@@ -53,11 +52,11 @@ func ListenXOREN(ctx context.Context, address net.Address, port net.Port, stream
 	}
 
 	l.listener = listener
-	go l.keepAccepting()
+	go l.keepAccepting(ctx)
 	return l, nil
 }
 
-func (l *Listener) keepAccepting() {
+func (l *Listener) keepAccepting(ctx context.Context) {
 	for {
 		conn, err := l.listener.Accept()
 		if err != nil {
@@ -65,7 +64,7 @@ func (l *Listener) keepAccepting() {
 			if strings.Contains(errStr, "closed") {
 				break
 			}
-			errors.LogWarningInner(context.Background(), err, "failed to accept raw connections")
+			errors.LogWarningInner(ctx, err, "failed to accept raw connections")
 			if strings.Contains(errStr, "too many") {
 				time.Sleep(time.Millisecond * 500)
 			}
@@ -74,11 +73,11 @@ func (l *Listener) keepAccepting() {
 		go func(c net.Conn) {
 			streamKey, err := serverHandshake(c, l.config.Key)
 			if err != nil {
-				errors.LogDebug(context.Background(), "xoren: dropping connection: ", err)
+				errors.LogDebug(ctx, "xoren: dropping connection: ", err)
 				_ = c.Close()
 				return
 			}
-			l.addConn(stat.Connection(newXorConn(c, streamKey)))
+			l.addConn(ctx, stat.Connection(newXorConn(c, streamKey)))
 		}(conn)
 	}
 }
@@ -91,8 +90,4 @@ func (l *Listener) Addr() net.Addr {
 // Close implements internet.Listener.Close.
 func (l *Listener) Close() error {
 	return l.listener.Close()
-}
-
-func init() {
-	common.Must(internet.RegisterTransportListener(protocolName, ListenXOREN))
 }

@@ -6,26 +6,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/app/proxyman/inbound"
 	xnet "github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/features/inbound"
 )
 
-// stubManager is a minimal inbound.Manager whose GetHandler always fails, so
+// stubManager is a minimal handlerLookup whose GetHandler always fails, so
 // resolveHandlerInfo falls back to empty handlerInfo. That keeps init() tests
 // focused on rule compilation without standing up real inbound handlers.
 type stubManager struct{}
 
-func (stubManager) Type() interface{} { return inbound.ManagerType() }
-func (stubManager) Start() error      { return nil }
-func (stubManager) Close() error      { return nil }
-func (stubManager) GetHandler(ctx context.Context, tag string) (inbound.Handler, error) {
+func (stubManager) GetHandler(ctx context.Context, tag string) (*inbound.AlwaysOnInboundHandler, error) {
 	return nil, stderrors.New("no handler: " + tag)
 }
-func (stubManager) AddHandler(ctx context.Context, handler inbound.Handler) error { return nil }
-func (stubManager) RemoveHandler(ctx context.Context, tag string) error           { return nil }
-func (stubManager) ListHandlers(ctx context.Context) []inbound.Handler            { return nil }
 
-var _ inbound.Manager = stubManager{}
+var _ handlerLookup = stubManager{}
 
 func TestMatchSNI(t *testing.T) {
 	cases := []struct {

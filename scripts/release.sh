@@ -16,7 +16,7 @@
 #   scripts/release.sh [vX.Y.Z] [options]
 #
 # Options:
-#   -v, --version <ver>   Release version (default: derived from core/core.go).
+#   -v, --version <ver>   Release version (default: derived from common/version/version.go).
 #       --targets <list>  Space/comma list of goos/goarch[/goarm] to build a
 #                         subset, e.g. "linux/amd64,darwin/arm64". Default: full.
 #       --draft           Create the GitHub release as a draft.
@@ -123,10 +123,10 @@ GEOSITE_URL="${GEOSITE_URL:-https://github.com/Loyalsoldier/v2ray-rules-dat/rele
 # ---------------------------------------------------------------------------
 version_from_source() {
   local x y z
-  x="$(grep -oE 'Version_x byte = [0-9]+' "${ROOT_DIR}/core/core.go" | grep -oE '[0-9]+')"
-  y="$(grep -oE 'Version_y byte = [0-9]+' "${ROOT_DIR}/core/core.go" | grep -oE '[0-9]+')"
-  z="$(grep -oE 'Version_z byte = [0-9]+' "${ROOT_DIR}/core/core.go" | grep -oE '[0-9]+')"
-  [[ -n "$x" && -n "$y" && -n "$z" ]] || die "cannot parse version from core/core.go"
+  x="$(grep -oE 'Major byte = [0-9]+' "${ROOT_DIR}/common/version/version.go" | grep -oE '[0-9]+')"
+  y="$(grep -oE 'Minor byte = [0-9]+' "${ROOT_DIR}/common/version/version.go" | grep -oE '[0-9]+')"
+  z="$(grep -oE 'Patch byte = [0-9]+' "${ROOT_DIR}/common/version/version.go" | grep -oE '[0-9]+')"
+  [[ -n "$x" && -n "$y" && -n "$z" ]] || die "cannot parse version from common/version/version.go"
   printf 'v%s.%s.%s' "$x" "$y" "$z"
 }
 

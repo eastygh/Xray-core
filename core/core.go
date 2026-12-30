@@ -10,17 +10,17 @@
 package core
 
 import (
-	"fmt"
 	"runtime"
 	"runtime/debug"
 
 	"github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/version"
 )
 
-var (
-	Version_x byte = 1
-	Version_y byte = 0
-	Version_z byte = 6
+const (
+	Version_x = version.Major
+	Version_y = version.Minor
+	Version_z = version.Patch
 )
 
 var (
@@ -55,13 +55,12 @@ func init() {
 	if isDirty && foundBuild {
 		build += "-dirty"
 	}
-	build += "-26.11.9"
 }
 
 // Version returns Xray's version as a string, in the form of "x.y.z" where x, y and z are numbers.
 // ".z" part may be omitted in regular releases.
 func Version() string {
-	return fmt.Sprintf("%v.%v.%v", Version_x, Version_y, Version_z)
+	return version.String()
 }
 
 // VersionStatement returns a list of strings representing the full version info.
